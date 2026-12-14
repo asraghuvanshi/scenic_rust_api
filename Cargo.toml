@@ -1,0 +1,30 @@
+[package]
+name = "scenic_api"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Web framework: routing, request extraction, responses.
+# "macros" lets us build our own JSON extractor that returns JSON errors.
+axum = { version = "0.8.9", features = ["macros"] }
+# Async runtime that drives the server. "full" enables networking, timers, signals.
+tokio = { version = "1.54.1", features = ["full"] }
+# Converting Rust structs to/from JSON.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# PostgreSQL driver with a connection pool and migrations.
+# "uuid" and "chrono" let us read/write UUID and DATE columns directly.
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "uuid", "chrono"] }
+# Loads variables from the .env file into the process environment.
+dotenvy = "0.15.7"
+# Ready-made middleware: CORS headers, per-request logging, request timeouts.
+tower-http = { version = "0.7.1", features = ["cors", "trace", "timeout"] }
+# Structured logging.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+# Dates: date_of_birth and age calculation.
+chrono = { version = "0.4.45", features = ["serde"] }
+# Unique IDs for users. "v4" = random IDs.
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+# Password hashing. Passwords are never stored as plain text.
+argon2 = "0.6.0"
