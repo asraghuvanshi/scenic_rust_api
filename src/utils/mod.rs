@@ -1,3 +1,3 @@
-//! Small helpers used by several handlers.
-
+pub mod jwt;
 pub mod password;
+pub mod validate;

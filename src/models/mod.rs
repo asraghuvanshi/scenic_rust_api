@@ -1,3 +1,3 @@
-//! Data shapes: what requests send in and what responses send back.
-
-pub mod signup;
+pub mod auth;
+pub mod choices;
+pub mod onboarding;

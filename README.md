@@ -170,7 +170,7 @@ date_plans (v2)       id, match_id, type, proposed_slots, venue, status
 subscriptions (v2)    user_id, plan, starts_at, ends_at, status
 ```
 
-Existing migrations: `migrations/…_create_users.sql`, `migrations/…_create_profiles.sql`.
+Postman collection for signup: `postman/scenic_signup.postman_collection.json`.
 
 ---
 
@@ -180,9 +180,18 @@ Existing migrations: `migrations/…_create_users.sql`, `migrations/…_create_p
 GET    /health
 
 # Auth
-POST   /api/auth/register
+POST   /api/auth/signup                 step 1: account (returns token, emails an OTP)
 POST   /api/auth/login
 POST   /api/auth/refresh
+
+# Email OTP (needs the token)
+POST   /api/auth/email/verify-otp       step 2: { otp }
+POST   /api/auth/email/send-otp         resend code (60 s apart, max 5 an hour)
+
+# Signup step 3 (needs the token and a verified email): whole profile in one call
+GET    /api/signup/status
+PUT    /api/signup/profile              { basics, location and career fields,
+                                          dating_details | matrimony_details }
 
 # Verification
 POST   /api/verify/work-email          { work_email }  -> sends OTP

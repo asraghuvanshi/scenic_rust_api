@@ -1,27 +1,39 @@
-//! Custom request extractors.
-//!
-//! An extractor is anything a handler takes as an argument to read part of the
-//! request, like `State(..)` or `Json(..)`.
-
-use axum::extract::FromRequest;
+use axum::{
+    extract::{FromRequest, FromRequestParts},
+    http::{header::AUTHORIZATION, request::Parts},
+};
+use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::state::AppState;
+use crate::utils::jwt;
 
-/// Same as `axum::Json`, but when the body is not valid JSON, is missing a
-/// field, or has an unknown choice, the error goes through `AppError`.
-///
-/// The client then always gets our JSON error format:
-/// `{ "error": "..." }`
-/// instead of the plain text Axum sends by default. Mobile apps can then parse
-/// every error the same way.
-///
-/// Usage in a handler is identical to `Json`:
-/// `AppJson(body): AppJson<SignupRequest>`
-///
-/// How it works: `derive(FromRequest)` generates the extractor code for us.
-/// - `via(axum::Json)`: do the actual parsing with Axum's normal `Json`.
-/// - `rejection(AppError)`: if parsing fails, convert the error into
-///   `AppError` (using `From<JsonRejection> for AppError` in error.rs).
+/// `axum::Json`, but body errors come back in our JSON error format instead
+/// of Axum's plain text.
 #[derive(FromRequest)]
 #[from_request(via(axum::Json), rejection(AppError))]
 pub struct AppJson<T>(pub T);
+
+/// Taking this as a handler argument makes the route require
+/// `Authorization: Bearer <token>`, otherwise it answers 401.
+pub struct AuthUser {
+    pub user_id: Uuid,
+}
+
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let missing = || AppError::Unauthorized("Please log in first".to_string());
+
+        let header = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(missing)?;
+        let token = header.strip_prefix("Bearer ").ok_or_else(missing)?;
+
+        let user_id = jwt::verify_token(token.trim(), &state.config)?;
+        Ok(AuthUser { user_id })
+    }
+}
