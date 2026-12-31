@@ -1,18 +1,19 @@
+use std::any::Any;
 use std::time::Duration;
 
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
-    http::StatusCode,
+    extract::{DefaultBodyLimit, Request},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use tower_http::{cors::CorsLayer, timeout::TimeoutLayer, trace::TraceLayer};
+use tower_http::{catch_panic::CatchPanicLayer, cors::CorsLayer, trace::TraceLayer};
 
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::handlers::{auth, email_verification, health, onboarding};
 use crate::state::AppState;
 
-/// A signup body is about 1 KB. Photo uploads will get their own, larger limit.
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -20,24 +21,20 @@ pub fn create_router(state: AppState) -> Router {
     let api_routes = Router::new()
         .route("/auth/signup", post(auth::signup))
         .route("/auth/login", post(auth::login))
-        // Same route for the first send and for "resend code".
+        .route("/auth/refresh", post(auth::refresh))
+        .route("/auth/logout", post(auth::logout))
         .route("/auth/email/send-otp", post(email_verification::send_otp))
         .route("/auth/email/verify-otp", post(email_verification::verify_otp))
-        .route("/signup/status", get(onboarding::status))
         .route("/signup/profile", put(onboarding::save_profile));
 
     Router::new()
-        // Outside /api so load balancers can use a fixed, simple path.
         .route("/health", get(health::health_check))
         .nest("/api", api_routes)
         .fallback(not_found)
-        // The last layer added is the outermost: requests pass through CORS,
-        // logging, timeout, then the body limit.
+        .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            REQUEST_TIMEOUT,
-        ))
+        .layer(middleware::from_fn(timeout))
+        .layer(CatchPanicLayer::custom(panic_response))
         .layer(TraceLayer::new_for_http())
         // TODO: restrict to the frontend's domain before production.
         .layer(CorsLayer::permissive())
@@ -45,5 +42,29 @@ pub fn create_router(state: AppState) -> Router {
 }
 
 async fn not_found() -> AppError {
-    AppError::NotFound("This endpoint does not exist".to_string())
+    AppError::new(ErrorCode::NotFound, "This endpoint does not exist")
+}
+
+async fn method_not_allowed() -> AppError {
+    AppError::new(ErrorCode::MethodNotAllowed, "This method is not allowed on this endpoint")
+}
+
+async fn timeout(request: Request, next: Next) -> Response {
+    match tokio::time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => AppError::new(
+            ErrorCode::RequestTimeout,
+            "The request took too long, please try again",
+        )
+        .into_response(),
+    }
+}
+
+fn panic_response(panic: Box<dyn Any + Send + 'static>) -> Response {
+    let detail = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("unknown panic");
+    AppError::internal(format!("Handler panicked: {detail}")).into_response()
 }

@@ -1,21 +1,16 @@
-//! Sends email through Resend (https://resend.com).
-
 use std::time::Duration;
 
 use resend_rs::Resend;
 use resend_rs::types::CreateEmailBaseOptions;
 
 use crate::config::Config;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 
-/// Resend normally answers in well under a second. Without a limit a hung
-/// connection would hold the request until the 10 s request timeout.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub enum Mailer {
     Resend { client: Resend, from: String },
-    /// No API key configured: emails are written to the log instead.
     LogOnly,
 }
 
@@ -58,9 +53,12 @@ impl Mailer {
             .with_text(&text)
             .with_html(&html);
 
-        let failed = || AppError::Unavailable(
-            "Could not send the verification email, please try again".to_string(),
-        );
+        let failed = || {
+            AppError::new(
+                ErrorCode::ServiceUnavailable,
+                "Could not send the verification email, please try again",
+            )
+        };
         match tokio::time::timeout(SEND_TIMEOUT, client.emails.send(email)).await {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(err)) => {

@@ -4,18 +4,14 @@ use axum::{
 };
 use uuid::Uuid;
 
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::state::AppState;
 use crate::utils::jwt;
 
-/// `axum::Json`, but body errors come back in our JSON error format instead
-/// of Axum's plain text.
 #[derive(FromRequest)]
 #[from_request(via(axum::Json), rejection(AppError))]
 pub struct AppJson<T>(pub T);
 
-/// Taking this as a handler argument makes the route require
-/// `Authorization: Bearer <token>`, otherwise it answers 401.
 pub struct AuthUser {
     pub user_id: Uuid,
 }
@@ -24,7 +20,7 @@ impl FromRequestParts<AppState> for AuthUser {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
-        let missing = || AppError::Unauthorized("Please log in first".to_string());
+        let missing = || AppError::new(ErrorCode::TokenMissing, "Please log in first");
 
         let header = parts
             .headers

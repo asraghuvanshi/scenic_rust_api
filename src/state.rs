@@ -7,15 +7,11 @@ use tokio::sync::Semaphore;
 use crate::config::Config;
 use crate::services::mailer::Mailer;
 
-/// Cloned for every request, so every field must be cheap to clone.
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
     pub config: Arc<Config>,
     pub started_at: Instant,
-    /// Caps concurrent password hashing at half the CPU cores. Load test on
-    /// 8 cores: with one hash per core, /health went from 2 ms to ~350 ms
-    /// during a signup burst; with half the cores it stays fast.
     pub hashing_permits: Arc<Semaphore>,
     pub mailer: Mailer,
 }

@@ -182,16 +182,15 @@ GET    /health
 # Auth
 POST   /api/auth/signup                 step 1: account (returns token, emails an OTP)
 POST   /api/auth/login
-POST   /api/auth/refresh
+POST   /api/auth/refresh               { refresh_token } -> new access + refresh token
+POST   /api/auth/logout                { refresh_token }
 
 # Email OTP (needs the token)
 POST   /api/auth/email/verify-otp       step 2: { otp }
 POST   /api/auth/email/send-otp         resend code (60 s apart, max 5 an hour)
 
 # Signup step 3 (needs the token and a verified email): whole profile in one call
-GET    /api/signup/status
-PUT    /api/signup/profile              { basics, location and career fields,
-                                          dating_details | matrimony_details }
+PUT    /api/signup/profile              { basics, location, career and dating fields }
 
 # Verification
 POST   /api/verify/work-email          { work_email }  -> sends OTP
@@ -233,6 +232,34 @@ GET    /api/admin/reports
 POST   /api/admin/users/{id}/ban
 GET    /api/admin/verifications
 ```
+
+### Response format
+
+Every response, success or failure, has the same shape. The HTTP status matches `status_code`.
+
+```json
+{ "success": true,  "status_code": 200, "message": "Logged in successfully", "error_code": null, "data": { ... } }
+{ "success": false, "status_code": 401, "message": "Your session has expired, please log in again", "error_code": "TOKEN_EXPIRED", "data": null }
+```
+
+The app should act on `error_code`, and show `message` to the user:
+
+| error_code | HTTP | App action |
+|---|---|---|
+| `VALIDATION_ERROR`, `INVALID_JSON`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE` | 422, 400, 413, 415 | Show `message` as a toast |
+| `INVALID_CREDENTIALS` | 401 | Toast on the login screen; never refresh or log out |
+| `TOKEN_EXPIRED` | 401 | Call `/api/auth/refresh`, then retry the request once |
+| `SESSION_EXPIRED` | 401 | Refresh failed: clear tokens, go to login |
+| `TOKEN_MISSING`, `TOKEN_INVALID`, `ACCOUNT_NOT_FOUND` | 401 | Clear the token, go to login |
+| `EMAIL_NOT_VERIFIED` | 403 | Go to the code screen |
+| `EMAIL_TAKEN`, `PHONE_TAKEN`, `EMAIL_ALREADY_VERIFIED` | 409 | Toast |
+| `INVALID_OTP` | 400 | Toast; `data.attempts_left` |
+| `OTP_EXPIRED` | 400 | Toast, enable "resend code" |
+| `NOT_FOUND`, `METHOD_NOT_ALLOWED` | 404, 405 | Toast (app bug: log it) |
+| `RATE_LIMITED` | 429 | Toast; retry after `data.retry_after_seconds` |
+| `REQUEST_TIMEOUT`, `SERVICE_UNAVAILABLE`, `INTERNAL_ERROR` | 408, 503, 500 | "Something went wrong" with a Retry button |
+
+No response (network error) should be handled like `SERVICE_UNAVAILABLE`.
 
 ---
 

@@ -5,7 +5,7 @@
   },
   "item": [
     {
-      "name": "Dating signup",
+      "name": "Signup",
       "item": [
         {
           "name": "Step 1 - Create account",
@@ -31,7 +31,7 @@
             "description": "Saves the returned token to the {{token}} variable.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"riya@example.com\",\n  \"phone\": \"+919876543210\",\n  \"password\": \"secret123\",\n  \"purpose\": \"dating\",\n  \"accept_terms\": true\n}",
+              "raw": "{\n  \"email\": \"riya@example.com\",\n  \"phone\": \"+919876543210\",\n  \"password\": \"secret123\",\n  \"accept_terms\": true\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -48,9 +48,10 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (pm.response.code < 300) {",
-                  "  const body = pm.response.json();",
-                  "  pm.collectionVariables.set('token', body.token);",
+                  "const body = pm.response.json();",
+                  "if (body.success) {",
+                  "  pm.collectionVariables.set('token', body.data.access_token);",
+                  "  pm.collectionVariables.set('refresh_token', body.data.refresh_token);",
                   "}"
                 ]
               }
@@ -160,258 +161,13 @@
             "description": "Whole profile in one call. Needs a verified email.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"full_name\": \"Riya Sharma\",\n  \"gender\": \"female\",\n  \"date_of_birth\": \"1997-03-14\",\n  \"height_cm\": 163,\n  \"city\": \"Bengaluru\",\n  \"state\": \"Karnataka\",\n  \"country\": \"India\",\n  \"latitude\": 12.9716,\n  \"longitude\": 77.5946,\n  \"education\": \"B.Tech\",\n  \"job_title\": \"Product Designer\",\n  \"company_name\": \"Acme\",\n  \"industry\": \"Software\",\n  \"annual_income_lpa\": 18,\n  \"dating_details\": {\n    \"interested_in\": \"men\",\n    \"relationship_goal\": \"serious_relationship\",\n    \"bio\": \"Weekend treks and filter coffee.\",\n    \"drinking\": \"socially\",\n    \"smoking\": \"never\"\n  }\n}",
+              "raw": "{\n  \"full_name\": \"Riya Sharma\",\n  \"gender\": \"female\",\n  \"date_of_birth\": \"1997-03-14\",\n  \"height_cm\": 163,\n  \"city\": \"Bengaluru\",\n  \"state\": \"Karnataka\",\n  \"country\": \"India\",\n  \"latitude\": 12.9716,\n  \"longitude\": 77.5946,\n  \"education\": \"B.Tech\",\n  \"job_title\": \"Product Designer\",\n  \"company_name\": \"Acme\",\n  \"industry\": \"Software\",\n  \"annual_income_lpa\": 18,\n  \"interested_in\": \"men\",\n  \"relationship_goal\": \"serious_relationship\",\n  \"bio\": \"Weekend treks and filter coffee.\",\n  \"drinking\": \"socially\",\n  \"smoking\": \"never\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
                 }
               }
             },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{token}}",
-                  "type": "string"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "name": "Get status",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{base_url}}/api/signup/status",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "api",
-                "signup",
-                "status"
-              ]
-            },
-            "description": "",
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{token}}",
-                  "type": "string"
-                }
-              ]
-            }
-          }
-        }
-      ]
-    },
-    {
-      "name": "Matrimony signup",
-      "item": [
-        {
-          "name": "Step 1 - Create account",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{base_url}}/api/auth/signup",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "api",
-                "auth",
-                "signup"
-              ]
-            },
-            "description": "Saves the returned token to the {{token}} variable.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"email\": \"rahul@example.com\",\n  \"phone\": \"+919812345678\",\n  \"password\": \"secret123\",\n  \"purpose\": \"matrimony\",\n  \"profile_created_by\": \"parent\",\n  \"accept_terms\": true\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "auth": {
-              "type": "noauth"
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code < 300) {",
-                  "  const body = pm.response.json();",
-                  "  pm.collectionVariables.set('token', body.token);",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Step 2 - Verify email OTP",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{base_url}}/api/auth/email/verify-otp",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "api",
-                "auth",
-                "email",
-                "verify-otp"
-              ]
-            },
-            "description": "Code from the email (or from the server log when RESEND_API_KEY is empty).",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"otp\": \"123456\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{token}}",
-                  "type": "string"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "name": "Resend OTP",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{base_url}}/api/auth/email/send-otp",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "api",
-                "auth",
-                "email",
-                "send-otp"
-              ]
-            },
-            "description": "Sends a new code. Wait 60 s between sends, max 5 per hour.",
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{token}}",
-                  "type": "string"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "name": "Step 3 - Profile",
-          "request": {
-            "method": "PUT",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{base_url}}/api/signup/profile",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "api",
-                "signup",
-                "profile"
-              ]
-            },
-            "description": "Whole profile in one call. Needs a verified email.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"full_name\": \"Rahul Verma\",\n  \"gender\": \"male\",\n  \"date_of_birth\": \"1994-08-02\",\n  \"height_cm\": 178,\n  \"city\": \"Pune\",\n  \"state\": \"Maharashtra\",\n  \"country\": \"India\",\n  \"education\": \"MBA\",\n  \"job_title\": \"Finance Manager\",\n  \"industry\": \"Banking\",\n  \"annual_income_lpa\": 25,\n  \"matrimony_details\": {\n    \"religion\": \"Hindu\",\n    \"community\": \"Agarwal\",\n    \"mother_tongue\": \"Hindi\",\n    \"marital_status\": \"never_married\",\n    \"diet\": \"vegetarian\",\n    \"family_type\": \"nuclear\"\n  }\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{token}}",
-                  "type": "string"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "name": "Get status",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{base_url}}/api/signup/status",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "api",
-                "signup",
-                "status"
-              ]
-            },
-            "description": "",
             "auth": {
               "type": "bearer",
               "bearer": [
@@ -467,14 +223,103 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "if (pm.response.code < 300) {",
-              "  const body = pm.response.json();",
-              "  pm.collectionVariables.set('token', body.token);",
+              "const body = pm.response.json();",
+              "if (body.success) {",
+              "  pm.collectionVariables.set('token', body.data.access_token);",
+              "  pm.collectionVariables.set('refresh_token', body.data.refresh_token);",
               "}"
             ]
           }
         }
       ]
+    },
+    {
+      "name": "Refresh token",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/auth/refresh",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "auth",
+            "refresh"
+          ]
+        },
+        "description": "Use to continue an unfinished signup. Saves the token.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "auth": {
+          "type": "noauth"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const body = pm.response.json();",
+              "if (body.success) {",
+              "  pm.collectionVariables.set('token', body.data.access_token);",
+              "  pm.collectionVariables.set('refresh_token', body.data.refresh_token);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Logout",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/auth/logout",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "auth",
+            "logout"
+          ]
+        },
+        "description": "Use to continue an unfinished signup. Saves the token.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "auth": {
+          "type": "noauth"
+        }
+      },
+      "event": []
     },
     {
       "name": "Health",
@@ -509,6 +354,10 @@
     },
     {
       "key": "token",
+      "value": ""
+    },
+    {
+      "key": "refresh_token",
       "value": ""
     }
   ]

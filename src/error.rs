@@ -1,68 +1,154 @@
-//! Every error response has the same shape, `{ "error": "message" }`, so the
-//! app can show `error` to the user without special cases.
-
 use axum::{
     Json,
     extract::rejection::JsonRejection,
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::response::Envelope;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    InvalidJson,
+    ValidationError,
+    PayloadTooLarge,
+    UnsupportedMediaType,
+    TokenMissing,
+    TokenInvalid,
+    TokenExpired,
+    SessionExpired,
+    InvalidCredentials,
+    AccountNotFound,
+    EmailNotVerified,
+    NotFound,
+    MethodNotAllowed,
+    EmailTaken,
+    PhoneTaken,
+    EmailAlreadyVerified,
+    InvalidOtp,
+    OtpExpired,
+    RateLimited,
+    RequestTimeout,
+    ServiceUnavailable,
+    InternalError,
+}
+
+impl ErrorCode {
+    pub fn status(self) -> StatusCode {
+        use ErrorCode::*;
+        match self {
+            InvalidJson | InvalidOtp | OtpExpired => StatusCode::BAD_REQUEST,
+            ValidationError => StatusCode::UNPROCESSABLE_ENTITY,
+            PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            TokenMissing | TokenInvalid | TokenExpired | SessionExpired | InvalidCredentials
+            | AccountNotFound => {
+                StatusCode::UNAUTHORIZED
+            }
+            EmailNotVerified => StatusCode::FORBIDDEN,
+            NotFound => StatusCode::NOT_FOUND,
+            MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+            EmailTaken | PhoneTaken | EmailAlreadyVerified => StatusCode::CONFLICT,
+            RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            RequestTimeout => StatusCode::REQUEST_TIMEOUT,
+            ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            InternalError => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+}
 
 #[derive(Debug)]
-pub enum AppError {
-    BadRequest(String),
-    /// Missing, invalid or expired token, or wrong password.
-    Unauthorized(String),
-    /// Logged in, but not allowed yet, e.g. email not verified.
-    Forbidden(String),
-    NotFound(String),
-    Conflict(String),
-    TooManyRequests(String),
-    /// An outside service (like the email provider) failed. The message is
-    /// shown to the client; the details are logged where it happened.
-    Unavailable(String),
-    /// Body errors keep Axum's own status: 422 missing field / unknown choice,
-    /// 400 broken JSON, 415 wrong Content-Type, 413 too large.
-    Json(JsonRejection),
-    /// Logged in full; the client only gets a generic message so internals do not leak.
-    Internal(String),
+pub struct AppError {
+    code: ErrorCode,
+    message: String,
+    data: Option<Value>,
+    retry_after_seconds: Option<u64>,
 }
 
 pub type AppResult<T> = Result<T, AppError>;
 
+const INTERNAL_MESSAGE: &str = "Something went wrong, please try again";
+const UNAVAILABLE_MESSAGE: &str = "Service is temporarily unavailable, please try again";
+
+impl AppError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        AppError { code, message: message.into(), data: None, retry_after_seconds: None }
+    }
+
+    pub fn validation(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::ValidationError, message)
+    }
+
+    /// The detail is logged, never sent to the client.
+    pub fn internal(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InternalError, detail)
+    }
+
+    pub fn rate_limited(message: impl Into<String>, retry_after_seconds: u64) -> Self {
+        let mut err = Self::new(ErrorCode::RateLimited, message)
+            .with_data(json!({ "retry_after_seconds": retry_after_seconds }));
+        err.retry_after_seconds = Some(retry_after_seconds);
+        err
+    }
+
+    pub fn with_data(mut self, data: Value) -> Self {
+        self.data = Some(data);
+        self
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let (status, message) = match self {
-            AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
-            AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
-            AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),
-            AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
-            AppError::Conflict(msg) => (StatusCode::CONFLICT, msg),
-            AppError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg),
-            AppError::Unavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg),
-            AppError::Json(rejection) => (rejection.status(), rejection.body_text()),
-            AppError::Internal(msg) => {
-                tracing::error!("Internal error: {msg}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Something went wrong, please try again".to_string(),
-                )
-            }
+        let status = self.code.status();
+        let message = if self.code == ErrorCode::InternalError {
+            tracing::error!("Internal error: {}", self.message);
+            INTERNAL_MESSAGE.to_string()
+        } else {
+            self.message
         };
 
-        (status, Json(json!({ "error": message }))).into_response()
+        let body = Envelope {
+            success: false,
+            status_code: status.as_u16(),
+            message,
+            error_code: Some(self.code),
+            data: self.data,
+        };
+        let mut response = (status, Json(body)).into_response();
+        if let Some(seconds) = self.retry_after_seconds {
+            response.headers_mut().insert(RETRY_AFTER, HeaderValue::from(seconds));
+        }
+        response
     }
 }
 
 impl From<sqlx::Error> for AppError {
     fn from(err: sqlx::Error) -> Self {
-        AppError::Internal(err.to_string())
+        match err {
+            sqlx::Error::PoolTimedOut | sqlx::Error::Io(_) | sqlx::Error::Tls(_) => {
+                tracing::error!("Database unavailable: {err}");
+                AppError::new(ErrorCode::ServiceUnavailable, UNAVAILABLE_MESSAGE)
+            }
+            _ => AppError::internal(err.to_string()),
+        }
     }
 }
 
 impl From<JsonRejection> for AppError {
     fn from(rejection: JsonRejection) -> Self {
-        AppError::Json(rejection)
+        match rejection {
+            JsonRejection::JsonDataError(err) => AppError::validation(err.body_text()),
+            JsonRejection::MissingJsonContentType(_) => AppError::new(
+                ErrorCode::UnsupportedMediaType,
+                "Send the body as JSON with Content-Type: application/json",
+            ),
+            other if other.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                AppError::new(ErrorCode::PayloadTooLarge, "The request body is too large")
+            }
+            other => AppError::new(ErrorCode::InvalidJson, other.body_text()),
+        }
     }
 }

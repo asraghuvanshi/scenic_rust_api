@@ -1,26 +1,24 @@
-//! Signup step 1 (create account) and login.
-
-use axum::{Json, extract::State, http::StatusCode};
+use axum::extract::State;
 use uuid::Uuid;
 
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::extractors::AppJson;
-use crate::models::auth::{AuthResponse, LoginRequest, SignupRequest, normalize_phone};
-use crate::models::choices::Purpose;
+use crate::models::auth::{AuthResponse, LoginRequest, RefreshRequest, SignupRequest, normalize_phone};
 use crate::models::onboarding::{Progress, STEP_ACCOUNT};
-use crate::services::otp;
+use crate::response::ApiResponse;
+use crate::services::{otp, session};
 use crate::state::AppState;
-use crate::utils::{jwt, password};
+use crate::utils::password;
 
 pub async fn signup(
     State(state): State<AppState>,
     AppJson(body): AppJson<SignupRequest>,
-) -> AppResult<(StatusCode, Json<AuthResponse>)> {
+) -> AppResult<ApiResponse<AuthResponse>> {
     body.validate()?;
 
     let email = body.email.trim().to_lowercase();
     let phone = normalize_phone(&body.phone)
-        .ok_or_else(|| AppError::BadRequest("Invalid phone".to_string()))?;
+        .ok_or_else(|| AppError::validation("Please enter a valid mobile number"))?;
 
     let password_hash =
         password::hash_password(body.password.clone(), &state.hashing_permits).await?;
@@ -29,72 +27,71 @@ pub async fn signup(
 
     let insert = sqlx::query(
         "INSERT INTO users
-            (id, email, phone, password_hash, purpose, profile_created_by,
-             status, completed_step, terms_accepted_at)
-         VALUES ($1, $2, $3, $4, $5, $6, 'onboarding', $7, NOW())",
+            (id, email, phone, password_hash, status, completed_step, terms_accepted_at)
+         VALUES ($1, $2, $3, $4, 'onboarding', $5, NOW())",
     )
     .bind(user_id)
     .bind(&email)
     .bind(&phone)
     .bind(&password_hash)
-    .bind(body.purpose.as_str())
-    .bind(body.created_by().as_str())
     .bind(STEP_ACCOUNT)
     .execute(&state.db)
     .await;
 
-    // Tell the user which of email/phone is already taken.
     if let Err(err) = insert {
         if let Some(db_err) = err.as_database_error() {
             if db_err.is_unique_violation() {
-                let message = match db_err.constraint() {
-                    Some("users_phone_key") => "An account with this phone number already exists",
-                    _ => "An account with this email already exists",
-                };
-                return Err(AppError::Conflict(message.to_string()));
+                return Err(match db_err.constraint() {
+                    Some("users_phone_key") => AppError::new(
+                        ErrorCode::PhoneTaken,
+                        "An account with this phone number already exists",
+                    ),
+                    _ => AppError::new(
+                        ErrorCode::EmailTaken,
+                        "An account with this email already exists",
+                    ),
+                });
             }
         }
         return Err(err.into());
     }
 
-    tracing::info!(%user_id, purpose = body.purpose.as_str(), "New account created");
+    tracing::info!(%user_id, "New account created");
 
-    // The account exists either way: if the email fails, the app shows the
-    // code screen and the user taps "resend" (POST /api/auth/email/send-otp).
-    if let Err(err) = otp::send_code(&state, user_id, &email).await {
-        tracing::warn!(%user_id, "Signup OTP email not sent: {err:?}");
-    }
+    let message = match otp::send_code(&state, user_id, &email).await {
+        Ok(_) => "Account created. We sent a verification code to your email",
+        Err(err) => {
+            tracing::warn!(%user_id, "Signup OTP email not sent: {err:?}");
+            "Account created, but we could not send the code. Please tap resend"
+        }
+    };
 
-    let response = AuthResponse {
-        token: jwt::create_token(user_id, &state.config)?,
+    let mut conn = state.db.acquire().await?;
+    let data = AuthResponse {
+        tokens: session::start(&state, &mut conn, user_id).await?,
         user_id,
         email,
-        progress: Progress::new(body.purpose, STEP_ACCOUNT, false),
+        progress: Progress::new(STEP_ACCOUNT, false),
     };
-    Ok((StatusCode::CREATED, Json(response)))
+    Ok(ApiResponse::created(message, data))
 }
 
-/// `POST /api/auth/login`. Also returns signup progress, so a user who left
-/// halfway resumes at the right step.
-///
-/// Unknown email and wrong password give the same error, so login cannot be
-/// used to find out which emails are registered.
 pub async fn login(
     State(state): State<AppState>,
     AppJson(body): AppJson<LoginRequest>,
-) -> AppResult<Json<AuthResponse>> {
+) -> AppResult<ApiResponse<AuthResponse>> {
     let email = body.email.trim().to_lowercase();
-    let wrong = || AppError::Unauthorized("Email or password is incorrect".to_string());
+    let wrong = || AppError::new(ErrorCode::InvalidCredentials, "Email or password is incorrect");
 
-    let row: Option<(Uuid, String, String, i16, bool)> = sqlx::query_as(
-        "SELECT id, password_hash, purpose, completed_step, email_verified_at IS NOT NULL
+    let row: Option<(Uuid, String, i16, bool)> = sqlx::query_as(
+        "SELECT id, password_hash, completed_step, email_verified_at IS NOT NULL
          FROM users WHERE email = $1",
     )
     .bind(&email)
     .fetch_optional(&state.db)
     .await?;
 
-    let Some((user_id, password_hash, purpose, completed_step, email_verified)) = row else {
+    let Some((user_id, password_hash, completed_step, email_verified)) = row else {
         return Err(wrong());
     };
 
@@ -104,13 +101,28 @@ pub async fn login(
         return Err(wrong());
     }
 
-    let purpose = Purpose::from_db(&purpose)
-        .ok_or_else(|| AppError::Internal(format!("Unknown purpose in database: {purpose}")))?;
-
-    Ok(Json(AuthResponse {
-        token: jwt::create_token(user_id, &state.config)?,
+    let mut conn = state.db.acquire().await?;
+    let data = AuthResponse {
+        tokens: session::start(&state, &mut conn, user_id).await?,
         user_id,
         email,
-        progress: Progress::new(purpose, completed_step, email_verified),
-    }))
+        progress: Progress::new(completed_step, email_verified),
+    };
+    Ok(ApiResponse::ok("Logged in successfully", data))
+}
+
+pub async fn refresh(
+    State(state): State<AppState>,
+    AppJson(body): AppJson<RefreshRequest>,
+) -> AppResult<ApiResponse<session::Tokens>> {
+    let (_, tokens) = session::refresh(&state, &body.refresh_token).await?;
+    Ok(ApiResponse::ok("Session refreshed", tokens))
+}
+
+pub async fn logout(
+    State(state): State<AppState>,
+    AppJson(body): AppJson<RefreshRequest>,
+) -> AppResult<ApiResponse<()>> {
+    session::end(&state, &body.refresh_token).await?;
+    Ok(ApiResponse::ok("Logged out", ()))
 }

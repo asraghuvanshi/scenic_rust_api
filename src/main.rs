@@ -3,6 +3,7 @@ mod error;
 mod extractors;
 mod handlers;
 mod models;
+mod response;
 mod routes;
 mod services;
 mod state;
@@ -19,9 +20,6 @@ use crate::state::AppState;
 
 #[tokio::main]
 async fn main() {
-    // A missing .env is fine (Docker/cloud set real env vars). A broken one
-    // must stop startup: otherwise none of its variables load and the error
-    // shows up later as a misleading "DATABASE_URL must be set".
     if let Err(err) = dotenvy::dotenv() {
         if !err.not_found() {
             panic!("Could not read the .env file: {err}");
@@ -37,8 +35,6 @@ async fn main() {
 
     let config = Config::from_env();
 
-    // Lazy: if the database goes down later the server keeps running and
-    // /health reports it. Startup still needs it, for the migrations below.
     let db = PgPoolOptions::new()
         .max_connections(config.db_max_connections)
         .acquire_timeout(Duration::from_secs(3))
@@ -69,8 +65,6 @@ async fn main() {
     tracing::info!("Server stopped");
 }
 
-/// Ctrl+C locally, SIGTERM from Docker and hosting platforms. Requests in
-/// progress are allowed to finish.
 async fn shutdown_signal() {
     let ctrl_c = async {
         tokio::signal::ctrl_c()
