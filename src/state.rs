@@ -6,6 +6,10 @@ use tokio::sync::Semaphore;
 
 use crate::config::Config;
 use crate::services::mailer::Mailer;
+use crate::services::rate_limit::RateLimiter;
+use crate::services::storage::Storage;
+
+const MAX_PHOTOS_AT_ONCE: usize = 2;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -14,6 +18,10 @@ pub struct AppState {
     pub started_at: Instant,
     pub hashing_permits: Arc<Semaphore>,
     pub mailer: Mailer,
+    pub storage: Storage,
+    pub rate_limiter: RateLimiter,
+    /// Each photo being decoded can take a lot of memory.
+    pub image_permits: Arc<Semaphore>,
 }
 
 impl AppState {
@@ -26,9 +34,12 @@ impl AppState {
         Self {
             db,
             mailer: Mailer::from_config(&config),
+            rate_limiter: RateLimiter::default(),
+            storage: Storage::from_config(&config.storage),
             config: Arc::new(config),
             started_at: Instant::now(),
             hashing_permits: Arc::new(Semaphore::new(hashing_slots)),
+            image_permits: Arc::new(Semaphore::new(MAX_PHOTOS_AT_ONCE)),
         }
     }
 }

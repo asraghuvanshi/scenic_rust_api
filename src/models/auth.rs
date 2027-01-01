@@ -48,7 +48,7 @@ pub fn normalize_phone(phone: &str) -> Option<String> {
     valid.then_some(cleaned)
 }
 
-fn check_password(password: &str) -> Result<(), AppError> {
+pub fn check_password(password: &str) -> Result<(), AppError> {
     let len = password.chars().count();
     if len < MIN_PASSWORD_LEN {
         return Err(AppError::validation(format!("Password must be at least {MIN_PASSWORD_LEN} characters")));
@@ -69,6 +69,13 @@ pub struct LoginRequest {
 pub struct AuthResponse {
     #[serde(flatten)]
     pub tokens: Tokens,
+    pub user_id: Uuid,
+    pub email: String,
+    pub progress: Progress,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MeResponse {
     pub user_id: Uuid,
     pub email: String,
     pub progress: Progress,

@@ -170,6 +170,12 @@ date_plans (v2)       id, match_id, type, proposed_slots, venue, status
 subscriptions (v2)    user_id, plan, starts_at, ends_at, status
 ```
 
+Dummy data for development: `cargo run --example seed` loads 20 members
+(12 men, 8 women, mostly around Chandigarh), 30 posts with photos, likes and
+comments. Every seed account ends in `@seed.scenic.test` and uses the password
+`Seed@12345`. Re-running it replaces only the seed data. The data lives in
+`seeds/dev_seed.sql` and the photos in `seeds/photos/`.
+
 Postman collection for signup: `postman/scenic_signup.postman_collection.json`.
 
 ---
@@ -184,13 +190,59 @@ POST   /api/auth/signup                 step 1: account (returns token, emails a
 POST   /api/auth/login
 POST   /api/auth/refresh               { refresh_token } -> new access + refresh token
 POST   /api/auth/logout                { refresh_token }
+GET    /api/auth/me                    (needs the token) -> { user_id, email, progress }
 
 # Email OTP (needs the token)
 POST   /api/auth/email/verify-otp       step 2: { otp }
 POST   /api/auth/email/send-otp         resend code (60 s apart, max 5 an hour)
 
+# Forgot password (no token needed)
+POST   /api/auth/password/forgot        { email }  -> emails a reset code (same answer if no account)
+POST   /api/auth/password/resend-otp    { email }  -> same as forgot (60 s apart, max 5 an hour)
+POST   /api/auth/password/verify-otp    { email, otp } -> { reset_token } valid 15 min, single use
+POST   /api/auth/password/reset         { reset_token, new_password } -> logs out every device
+
+# Lists for the profile form (no token needed)
+GET    /api/meta/professions?q=doc      -> { categories: [{ category, professions: [{ id, name }] }], allow_custom }
+GET    /api/meta/options                -> every fixed dropdown as [{ value, label }]
+
 # Signup step 3 (needs the token and a verified email): whole profile in one call
-PUT    /api/signup/profile              { basics, location, career and dating fields }
+PUT    /api/signup/profile              { basics, location, career and matrimony fields }
+                                        profession: profession_id from the list, or
+                                        profession_other when it is not listed (exactly one)
+
+# Location, suggestions, profiles (need a completed profile, except location)
+GET    /api/profile                     -> your saved profile, same fields as PUT (for the edit form)
+PUT    /api/profile                     edit: the whole profile, same body as PUT /api/signup/profile
+PUT    /api/profile/location            { latitude, longitude, city?, state?, country? }
+GET    /api/suggestions?q=&page=0&limit=20 -> opposite gender, active, nearest first
+                                        q searches name, city, state, profession, education
+GET    /api/profiles/me                 -> your profile as others see it
+GET    /api/profiles/me/photos          -> { photos: [{ id, url, thumb_url }] }, the first is the main photo
+POST   /api/profiles/me/photos          multipart: one `photo` (JPEG, PNG, WebP; 8 MB), at most 6 in all
+PUT    /api/profiles/me/photos/order    { photo_ids } every photo once, in the new order
+DELETE /api/profiles/me/photos/{id}
+GET    /api/profiles/{user_id}          -> never includes email, phone or exact location
+
+# Interests (need a completed profile)
+POST   /api/interests                   { user_id } -> asks to connect; connects at once if they already asked you
+GET    /api/interests/received?cursor=  waiting for your answer
+GET    /api/interests/sent?cursor=      pending, accepted and declined
+GET    /api/interests/connected?cursor= accepted, whoever asked
+POST   /api/interests/{id}/accept       (receiver only)
+POST   /api/interests/{id}/decline      (receiver only)
+DELETE /api/interests/{id}              withdraw, before it is answered (sender only)
+
+# Home feed (need a completed profile)
+GET    /api/posts?q=&cursor=&limit=20&author_id=   -> everyone's posts, newest first
+                                        q searches post text and author name, city, profession
+POST   /api/posts                       multipart: body (text, optional) + up to 4 photos
+GET    /api/posts/{id}
+DELETE /api/posts/{id}                  (author only)
+PUT    /api/posts/{id}/like             DELETE /api/posts/{id}/like
+GET    /api/posts/{id}/comments?cursor= POST /api/posts/{id}/comments { body }
+DELETE /api/posts/{id}/comments/{comment_id}   (comment or post author)
+GET    /uploads/<folder>/<file>         uploaded photos, only with STORAGE=local
 
 # Verification
 POST   /api/verify/work-email          { work_email }  -> sends OTP
@@ -200,8 +252,6 @@ POST   /api/verify/selfie              (multipart)
 # Profile
 GET    /api/profiles/me
 PUT    /api/profiles/me
-POST   /api/profiles/me/photos         (multipart)
-DELETE /api/profiles/me/photos/{id}
 GET    /api/profiles/{user_id}
 
 # Preferences & privacy
@@ -233,6 +283,57 @@ POST   /api/admin/users/{id}/ban
 GET    /api/admin/verifications
 ```
 
+### Interests
+
+- Opposite gender only, like suggestions. 20 a day, counting withdrawn ones.
+- After a decline the sender cannot ask again; the one who declined still can.
+- After withdrawing, the same member can be asked again after 3 days.
+
+Suggestions, profiles and interest lists include `interest_id` and
+`interest_state`, which tells the app what to show:
+
+| `interest_state` | Show |
+|---|---|
+| `none` | Send interest |
+| `sent` | Pending, with Withdraw |
+| `received` | Accept and Decline |
+| `connected` | Connected |
+| `declined` | They declined; sending is not possible |
+
+### Rate limits
+
+Over the limit, the API answers `RATE_LIMITED` with `data.retry_after_seconds`.
+
+| Action | Limit |
+|---|---|
+| Wrong passwords | 5 per account from one address, 50 per account in all, 100 per address, each in 15 minutes. A correct login does not count |
+| Signup | 30 an hour per address |
+| Forgot password | 1 a minute and 5 an hour per email, 30 an hour per address |
+
+Counts are in memory: they reset on restart and are per server. Behind a proxy
+or load balancer set `TRUST_PROXY=true`, otherwise every user shares the
+proxy's address. Leave it off when the API is reachable directly.
+
+`/api/auth/password/verify-otp` answers `INVALID_OTP` for every code that does
+not work, without `attempts_left`, so it does not reveal who has an account.
+
+### Photos
+
+Every upload is re-encoded to JPEG in two sizes (1280 px and a 400 px
+thumbnail), which also removes its metadata, including GPS position. HEIC is
+not accepted: the app converts to JPEG first.
+
+A photo URL is either a full URL or, with `STORAGE=local`, a path to append to
+the API base URL. Do not store these URLs: on R2, signed ones stop working
+after an hour.
+
+| `STORAGE` | Post photos | Profile photos |
+|---|---|---|
+| `local` (default) | `UPLOAD_DIR`, served at `/uploads` | same |
+| `r2` | `R2_PUBLIC_BUCKET`, through `R2_PUBLIC_URL` | `R2_PRIVATE_BUCKET`, signed links valid 1 hour |
+
+Switching `STORAGE` does not move photos that are already saved.
+
 ### Response format
 
 Every response, success or failure, has the same shape. The HTTP status matches `status_code`.
@@ -253,8 +354,10 @@ The app should act on `error_code`, and show `message` to the user:
 | `TOKEN_MISSING`, `TOKEN_INVALID`, `ACCOUNT_NOT_FOUND` | 401 | Clear the token, go to login |
 | `EMAIL_NOT_VERIFIED` | 403 | Go to the code screen |
 | `EMAIL_TAKEN`, `PHONE_TAKEN`, `EMAIL_ALREADY_VERIFIED` | 409 | Toast |
+| `ALREADY_CONNECTED`, `INTEREST_EXISTS`, `INTEREST_CLOSED` | 409 | Toast, then reload the profile or list |
 | `INVALID_OTP` | 400 | Toast; `data.attempts_left` |
 | `OTP_EXPIRED` | 400 | Toast, enable "resend code" |
+| `RESET_TOKEN_INVALID` | 400 | Reset took too long: back to the forgot-password screen |
 | `NOT_FOUND`, `METHOD_NOT_ALLOWED` | 404, 405 | Toast (app bug: log it) |
 | `RATE_LIMITED` | 429 | Toast; retry after `data.retry_after_seconds` |
 | `REQUEST_TIMEOUT`, `SERVICE_UNAVAILABLE`, `INTERNAL_ERROR` | 408, 503, 500 | "Something went wrong" with a Retry button |

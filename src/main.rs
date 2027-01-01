@@ -9,6 +9,7 @@ mod services;
 mod state;
 mod utils;
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use sqlx::postgres::PgPoolOptions;
@@ -57,7 +58,7 @@ async fn main() {
 
     tracing::info!("Server running on http://{address}");
 
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("Server error");

@@ -1,7 +1,7 @@
 use crate::error::AppError;
 
 pub const MAX_SHORT_TEXT_LEN: usize = 100;
-pub const MAX_BIO_LEN: usize = 500;
+pub const MAX_ABOUT_LEN: usize = 1000;
 pub const MIN_HEIGHT_CM: i16 = 120;
 pub const MAX_HEIGHT_CM: i16 = 230;
 pub const MAX_INCOME_LPA: i32 = 10_000;

@@ -2,16 +2,21 @@ use axum::extract::State;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::extractors::AppJson;
-use crate::models::auth::{AuthResponse, LoginRequest, RefreshRequest, SignupRequest, normalize_phone};
+use crate::extractors::{AppJson, AuthUser, ClientIp};
+use crate::handlers::onboarding::load_account;
+use crate::models::auth::{
+    AuthResponse, LoginRequest, MeResponse, RefreshRequest, SignupRequest, normalize_phone,
+};
 use crate::models::onboarding::{Progress, STEP_ACCOUNT};
 use crate::response::ApiResponse;
-use crate::services::{otp, session};
+use crate::services::otp::{self, Purpose};
+use crate::services::session;
 use crate::state::AppState;
 use crate::utils::password;
 
 pub async fn signup(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     AppJson(body): AppJson<SignupRequest>,
 ) -> AppResult<ApiResponse<AuthResponse>> {
     body.validate()?;
@@ -19,6 +24,8 @@ pub async fn signup(
     let email = body.email.trim().to_lowercase();
     let phone = normalize_phone(&body.phone)
         .ok_or_else(|| AppError::validation("Please enter a valid mobile number"))?;
+
+    state.rate_limiter.signup(ip)?;
 
     let password_hash =
         password::hash_password(body.password.clone(), &state.hashing_permits).await?;
@@ -58,7 +65,7 @@ pub async fn signup(
 
     tracing::info!(%user_id, "New account created");
 
-    let message = match otp::send_code(&state, user_id, &email).await {
+    let message = match otp::send_code(&state, user_id, &email, Purpose::VerifyEmail).await {
         Ok(_) => "Account created. We sent a verification code to your email",
         Err(err) => {
             tracing::warn!(%user_id, "Signup OTP email not sent: {err:?}");
@@ -78,9 +85,11 @@ pub async fn signup(
 
 pub async fn login(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     AppJson(body): AppJson<LoginRequest>,
 ) -> AppResult<ApiResponse<AuthResponse>> {
     let email = body.email.trim().to_lowercase();
+    let attempt = state.rate_limiter.login(&email, ip)?;
     let wrong = || AppError::new(ErrorCode::InvalidCredentials, "Email or password is incorrect");
 
     let row: Option<(Uuid, String, i16, bool)> = sqlx::query_as(
@@ -100,6 +109,7 @@ pub async fn login(
     if !matches {
         return Err(wrong());
     }
+    attempt.succeeded();
 
     let mut conn = state.db.acquire().await?;
     let data = AuthResponse {
@@ -125,4 +135,18 @@ pub async fn logout(
 ) -> AppResult<ApiResponse<()>> {
     session::end(&state, &body.refresh_token).await?;
     Ok(ApiResponse::ok("Logged out", ()))
+}
+
+/// Who is logged in and where signup stands; the app calls it on launch.
+pub async fn me(State(state): State<AppState>, user: AuthUser) -> AppResult<ApiResponse<MeResponse>> {
+    let mut conn = state.db.acquire().await?;
+    let account = load_account(&mut conn, user.user_id).await?;
+    Ok(ApiResponse::ok(
+        "OK",
+        MeResponse {
+            user_id: user.user_id,
+            email: account.email,
+            progress: Progress::new(account.completed_step, account.email_verified),
+        },
+    ))
 }

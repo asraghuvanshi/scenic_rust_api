@@ -5,6 +5,7 @@ use resend_rs::types::CreateEmailBaseOptions;
 
 use crate::config::Config;
 use crate::error::{AppError, ErrorCode};
+use crate::services::otp::Purpose;
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -28,26 +29,39 @@ impl Mailer {
         }
     }
 
-    pub async fn send_otp(&self, to: &str, code: &str, valid_minutes: i64) -> Result<(), AppError> {
+    pub async fn send_otp(
+        &self,
+        to: &str,
+        code: &str,
+        valid_minutes: i64,
+        purpose: Purpose,
+    ) -> Result<(), AppError> {
         let (client, from) = match self {
             Mailer::Resend { client, from } => (client, from),
             Mailer::LogOnly => {
-                tracing::info!(%to, %code, "Email not sent (no RESEND_API_KEY): OTP code");
+                tracing::info!(%to, %code, purpose = purpose.as_str(), "Email not sent (no RESEND_API_KEY): OTP code");
                 return Ok(());
             }
         };
 
-        let subject = format!("{code} is your Scenic verification code");
-        let text = format!(
-            "Your Scenic verification code is {code}.\n\n\
-             It expires in {valid_minutes} minutes. If you did not sign up for Scenic, \
-             you can ignore this email."
-        );
+        let (subject, intro, ignore) = match purpose {
+            Purpose::VerifyEmail => (
+                format!("{code} is your Scenic verification code"),
+                "Your Scenic verification code is",
+                "If you did not sign up for Scenic, you can ignore this email.",
+            ),
+            Purpose::ResetPassword => (
+                format!("{code} is your Scenic password reset code"),
+                "Your Scenic password reset code is",
+                "If you did not ask to reset your password, you can ignore this email: \
+                 your password stays the same.",
+            ),
+        };
+        let text = format!("{intro} {code}.\n\nIt expires in {valid_minutes} minutes. {ignore}");
         let html = format!(
-            "<p>Your Scenic verification code is:</p>\
+            "<p>{intro}:</p>\
              <p style=\"font-size:28px;font-weight:bold;letter-spacing:4px\">{code}</p>\
-             <p>It expires in {valid_minutes} minutes. If you did not sign up for Scenic, \
-             you can ignore this email.</p>"
+             <p>It expires in {valid_minutes} minutes. {ignore}</p>"
         );
         let email = CreateEmailBaseOptions::new(from, [to], subject)
             .with_text(&text)
@@ -56,7 +70,7 @@ impl Mailer {
         let failed = || {
             AppError::new(
                 ErrorCode::ServiceUnavailable,
-                "Could not send the verification email, please try again",
+                "Could not send the email, please try again",
             )
         };
         match tokio::time::timeout(SEND_TIMEOUT, client.emails.send(email)).await {

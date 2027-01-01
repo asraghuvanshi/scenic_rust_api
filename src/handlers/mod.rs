@@ -1,4 +1,10 @@
 pub mod auth;
 pub mod email_verification;
 pub mod health;
+pub mod interests;
+pub mod meta;
 pub mod onboarding;
+pub mod password;
+pub mod posts;
+pub mod profile_photos;
+pub mod profiles;

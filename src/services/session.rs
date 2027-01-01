@@ -1,13 +1,12 @@
 use chrono::{Duration, Utc};
-use rand::RngExt;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::state::AppState;
 use crate::utils::jwt;
+use crate::utils::token::{hash, random_token};
 
 /// A lost response makes the app retry with the token it already sent; within
 /// this window that is treated as a normal refresh instead of theft.
@@ -70,6 +69,18 @@ pub async fn refresh(state: &AppState, refresh_token: &str) -> AppResult<(Uuid, 
     Ok((user_id, tokens))
 }
 
+/// Logs the user out everywhere, e.g. after a password reset.
+pub async fn end_all(conn: &mut PgConnection, user_id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE refresh_tokens SET revoked_at = NOW()
+         WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 pub async fn end(state: &AppState, refresh_token: &str) -> AppResult<()> {
     let mut conn = state.db.acquire().await?;
     let family: Option<(Uuid,)> =
@@ -89,7 +100,7 @@ async fn issue(
     user_id: Uuid,
     family_id: Uuid,
 ) -> AppResult<Tokens> {
-    let refresh_token = generate_token();
+    let refresh_token = random_token();
     sqlx::query(
         "INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, expires_at)
          VALUES ($1, $2, $3, $4, $5)",
@@ -123,13 +134,4 @@ async fn revoke_family(conn: &mut PgConnection, family_id: Uuid) -> AppResult<()
 
 fn session_expired() -> AppError {
     AppError::new(ErrorCode::SessionExpired, "Your session has expired, please log in again")
-}
-
-fn generate_token() -> String {
-    let bytes: [u8; 32] = rand::rng().random();
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn hash(token: &str) -> Vec<u8> {
-    Sha256::digest(token.trim().as_bytes()).to_vec()
 }

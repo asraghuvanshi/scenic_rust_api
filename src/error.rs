@@ -23,13 +23,18 @@ pub enum ErrorCode {
     InvalidCredentials,
     AccountNotFound,
     EmailNotVerified,
+    ProfileIncomplete,
     NotFound,
     MethodNotAllowed,
     EmailTaken,
     PhoneTaken,
     EmailAlreadyVerified,
+    AlreadyConnected,
+    InterestExists,
+    InterestClosed,
     InvalidOtp,
     OtpExpired,
+    ResetTokenInvalid,
     RateLimited,
     RequestTimeout,
     ServiceUnavailable,
@@ -40,7 +45,7 @@ impl ErrorCode {
     pub fn status(self) -> StatusCode {
         use ErrorCode::*;
         match self {
-            InvalidJson | InvalidOtp | OtpExpired => StatusCode::BAD_REQUEST,
+            InvalidJson | InvalidOtp | OtpExpired | ResetTokenInvalid => StatusCode::BAD_REQUEST,
             ValidationError => StatusCode::UNPROCESSABLE_ENTITY,
             PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -48,10 +53,11 @@ impl ErrorCode {
             | AccountNotFound => {
                 StatusCode::UNAUTHORIZED
             }
-            EmailNotVerified => StatusCode::FORBIDDEN,
+            EmailNotVerified | ProfileIncomplete => StatusCode::FORBIDDEN,
             NotFound => StatusCode::NOT_FOUND,
             MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            EmailTaken | PhoneTaken | EmailAlreadyVerified => StatusCode::CONFLICT,
+            EmailTaken | PhoneTaken | EmailAlreadyVerified | AlreadyConnected | InterestExists
+            | InterestClosed => StatusCode::CONFLICT,
             RateLimited => StatusCode::TOO_MANY_REQUESTS,
             RequestTimeout => StatusCode::REQUEST_TIMEOUT,
             ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -76,6 +82,10 @@ const UNAVAILABLE_MESSAGE: &str = "Service is temporarily unavailable, please tr
 impl AppError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         AppError { code, message: message.into(), data: None, retry_after_seconds: None }
+    }
+
+    pub fn code(&self) -> ErrorCode {
+        self.code
     }
 
     pub fn validation(message: impl Into<String>) -> Self {
