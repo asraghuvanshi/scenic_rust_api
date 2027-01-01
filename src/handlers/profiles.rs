@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::extractors::{ActiveUser, AppJson, AuthUser};
 use crate::handlers::profile_photos::{ProfilePhoto, load_photos, main_photo_sql};
+use crate::handlers::safety::not_blocked_sql;
 use crate::response::ApiResponse;
 use crate::state::AppState;
 use crate::utils::validate::{MAX_SHORT_TEXT_LEN, clean_optional, optional_text};
@@ -158,13 +159,14 @@ pub fn card_columns() -> String {
     )
 }
 
-/// Leaves out members who are not active.
+/// Leaves out members who are not active, or blocked either way.
 pub fn card_joins() -> String {
     format!(
-        "JOIN users u ON u.id = p.user_id AND u.status = 'active'
+        "JOIN users u ON u.id = p.user_id AND u.status = 'active' AND {not_blocked}
          LEFT JOIN matrimony_details m ON m.user_id = p.user_id
          LEFT JOIN professions pf ON pf.id = p.profession_id
-         {INTEREST_JOIN}"
+         {INTEREST_JOIN}",
+        not_blocked = not_blocked_sql("p.user_id"),
     )
 }
 
@@ -319,7 +321,8 @@ async fn load_profile(
          LEFT JOIN matrimony_details m ON m.user_id = p.user_id
          LEFT JOIN professions pf ON pf.id = p.profession_id
          {INTEREST_JOIN}
-         WHERE p.user_id = $2"
+         WHERE p.user_id = $2 AND {not_blocked}",
+        not_blocked = not_blocked_sql("p.user_id"),
     );
     let profile: Option<PublicProfile> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(viewer)

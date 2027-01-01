@@ -233,6 +233,13 @@ POST   /api/interests/{id}/accept       (receiver only)
 POST   /api/interests/{id}/decline      (receiver only)
 DELETE /api/interests/{id}              withdraw, before it is answered (sender only)
 
+# Blocking and reporting (need a completed profile)
+GET    /api/blocks?cursor=              members you blocked
+POST   /api/blocks                      { user_id }
+DELETE /api/blocks/{user_id}            unblock
+POST   /api/reports                     { user_id | post_id | comment_id, reason, details? }
+                                        reasons: report_reason in /api/meta/options; `other` needs details
+
 # Home feed (need a completed profile)
 GET    /api/posts?q=&cursor=&limit=20&author_id=   -> everyone's posts, newest first
                                         q searches post text and author name, city, profession
@@ -273,10 +280,6 @@ GET    /api/matches/{id}/messages
 POST   /api/matches/{id}/messages
 GET    /ws/chat                        (WebSocket)
 
-# Safety
-POST   /api/reports                    { user_id, reason, details }
-POST   /api/blocks                     { user_id }
-
 # Admin
 GET    /api/admin/reports
 POST   /api/admin/users/{id}/ban
@@ -299,6 +302,25 @@ Suggestions, profiles and interest lists include `interest_id` and
 | `received` | Accept and Decline |
 | `connected` | Connected |
 | `declined` | They declined; sending is not possible |
+
+### Blocking and reporting
+
+Blocking hides two members from each other everywhere: suggestions, profiles,
+posts, comments and interests. Pending and accepted interests between them
+end, and unblocking does not bring them back. Nobody is told they were blocked.
+
+Until there is an admin screen, review reports in the database. Apple expects
+objectionable content to be dealt with promptly, so check them daily:
+
+```sql
+SELECT r.created_at, r.reason, r.details, r.target_type, r.target_id, r.reported_text,
+       p.full_name AS reported, r.reported_user_id
+FROM reports r JOIN profiles p ON p.user_id = r.reported_user_id
+WHERE r.status = 'open' ORDER BY r.created_at;
+```
+
+Then set `status` to `actioned` or `dismissed`. A reported post's photos are
+not kept if its author deletes the post.
 
 ### Rate limits
 

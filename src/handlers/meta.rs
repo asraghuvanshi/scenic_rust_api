@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::AppResult;
 use crate::models::choices::{
     ChoiceOption, Children, Diet, FamilyStatus, FamilyType, FamilyValues, Gender, Habit, Manglik,
-    MaritalStatus, MotherTongue, ProfileCreatedBy, Religion,
+    MaritalStatus, MotherTongue, ProfileCreatedBy, Religion, ReportReason,
 };
 use crate::response::ApiResponse;
 use crate::state::AppState;
@@ -88,9 +88,10 @@ pub struct Options {
     pub family_type: Vec<ChoiceOption>,
     pub family_values: Vec<ChoiceOption>,
     pub family_status: Vec<ChoiceOption>,
+    pub report_reason: Vec<ChoiceOption>,
 }
 
-/// GET /api/meta/options: every fixed dropdown of the profile form.
+/// GET /api/meta/options: every fixed dropdown.
 pub async fn options() -> ApiResponse<Options> {
     ApiResponse::ok(
         "Options",
@@ -108,6 +109,7 @@ pub async fn options() -> ApiResponse<Options> {
             family_type: FamilyType::options(),
             family_values: FamilyValues::options(),
             family_status: FamilyStatus::options(),
+            report_reason: ReportReason::options(),
         },
     )
 }

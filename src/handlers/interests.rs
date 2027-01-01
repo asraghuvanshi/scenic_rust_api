@@ -11,6 +11,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::extractors::{ActiveUser, AppJson};
 use crate::handlers::posts::{decode_cursor, encode_cursor};
 use crate::handlers::profiles::{ProfileCard, card_columns, card_joins};
+use crate::handlers::safety::not_blocked_sql;
 use crate::response::ApiResponse;
 use crate::state::AppState;
 
@@ -131,7 +132,7 @@ pub async fn send(
 
 /// Both members, always in the same order: two people sending to each other at
 /// the same moment take turns, so the second one connects them.
-async fn lock_members(conn: &mut PgConnection, a: Uuid, b: Uuid) -> AppResult<()> {
+pub async fn lock_members(conn: &mut PgConnection, a: Uuid, b: Uuid) -> AppResult<()> {
     sqlx::query("SELECT 1 FROM users WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE")
         .bind([a, b])
         .execute(conn)
@@ -140,11 +141,12 @@ async fn lock_members(conn: &mut PgConnection, a: Uuid, b: Uuid) -> AppResult<()
 }
 
 async fn check_receiver(conn: &mut PgConnection, me: Uuid, other: Uuid) -> AppResult<()> {
-    let same_gender: Option<bool> = sqlx::query_scalar(
+    let same_gender: Option<bool> = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT p.gender = (SELECT gender FROM profiles WHERE user_id = $1)
          FROM profiles p JOIN users u ON u.id = p.user_id AND u.status = 'active'
-         WHERE p.user_id = $2",
-    )
+         WHERE p.user_id = $2 AND {}",
+        not_blocked_sql("p.user_id")
+    )))
     .bind(me)
     .bind(other)
     .fetch_optional(conn)

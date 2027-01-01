@@ -8,3 +8,4 @@ pub mod password;
 pub mod posts;
 pub mod profile_photos;
 pub mod profiles;
+pub mod safety;

@@ -13,7 +13,7 @@ use tower_http::{
 };
 
 use crate::error::{AppError, ErrorCode};
-use crate::handlers::{auth, email_verification, health, interests, meta, onboarding, password, posts, profile_photos, profiles};
+use crate::handlers::{auth, email_verification, health, interests, meta, onboarding, password, posts, profile_photos, profiles, safety};
 use crate::services::storage::PUBLIC_PREFIX;
 use crate::state::AppState;
 
@@ -60,6 +60,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/interests/{interest_id}", delete(interests::withdraw))
         .route("/interests/{interest_id}/accept", post(interests::accept))
         .route("/interests/{interest_id}/decline", post(interests::decline))
+        // Safety
+        .route("/blocks", get(safety::blocked).post(safety::block))
+        .route("/blocks/{user_id}", delete(safety::unblock))
+        .route("/reports", post(safety::report))
         // Home feed
         .route(
             "/posts",

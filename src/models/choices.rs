@@ -132,3 +132,14 @@ choice!(FamilyStatus {
     Rich => "rich", "Rich",
     Affluent => "affluent", "Affluent",
 });
+
+choice!(ReportReason {
+    FakeProfile => "fake_profile", "Fake profile",
+    Harassment => "harassment", "Harassment or abuse",
+    InappropriateContent => "inappropriate_content", "Inappropriate photos or text",
+    Scam => "scam", "Asking for money or a scam",
+    Spam => "spam", "Spam",
+    Underage => "underage", "Under 18",
+    AlreadyMarried => "already_married", "Already married",
+    Other => "other", "Something else",
+});

@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::extractors::{ActiveUser, AppJson};
 use crate::handlers::profile_photos::{MAX_PHOTO_BYTES, bad_upload, main_photo_sql, read_photo};
+use crate::handlers::safety::not_blocked_sql;
 use crate::response::ApiResponse;
 use crate::services::images;
 use crate::services::storage::{Folder, SavedPhoto};
@@ -92,13 +93,16 @@ fn post_select() -> String {
            COALESCE(pf.name, pr.profession_other) AS profession,
            {main_photo} AS photo_key,
            (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS like_count,
-           (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id) AS comment_count,
+           (SELECT COUNT(*) FROM post_comments c
+            WHERE c.post_id = p.id AND {comment_visible}) AS comment_count,
            EXISTS (SELECT 1 FROM post_likes l WHERE l.post_id = p.id AND l.user_id = $1) AS liked_by_me
     FROM posts p
-    JOIN users u ON u.id = p.user_id AND u.status = 'active'
+    JOIN users u ON u.id = p.user_id AND u.status = 'active' AND {not_blocked}
     JOIN profiles pr ON pr.user_id = p.user_id
     LEFT JOIN professions pf ON pf.id = pr.profession_id",
         main_photo = main_photo_sql("p.user_id"),
+        not_blocked = not_blocked_sql("p.user_id"),
+        comment_visible = not_blocked_sql("c.user_id"),
     )
 }
 
@@ -305,7 +309,7 @@ pub async fn like(
     user: ActiveUser,
     Path(post_id): Path<Uuid>,
 ) -> AppResult<ApiResponse<LikeState>> {
-    ensure_post_exists(&state, post_id).await?;
+    ensure_post_exists(&state, user.user_id, post_id).await?;
     sqlx::query(
         "INSERT INTO post_likes (post_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )
@@ -322,7 +326,7 @@ pub async fn unlike(
     user: ActiveUser,
     Path(post_id): Path<Uuid>,
 ) -> AppResult<ApiResponse<LikeState>> {
-    ensure_post_exists(&state, post_id).await?;
+    ensure_post_exists(&state, user.user_id, post_id).await?;
     sqlx::query("DELETE FROM post_likes WHERE post_id = $1 AND user_id = $2")
         .bind(post_id)
         .bind(user.user_id)
@@ -378,9 +382,10 @@ fn comment_select() -> String {
         "
     SELECT c.id, c.user_id, pr.full_name, {main_photo} AS photo_key, c.body, c.user_id = $1 AS is_mine, c.created_at
     FROM post_comments c
-    JOIN users u ON u.id = c.user_id AND u.status = 'active'
+    JOIN users u ON u.id = c.user_id AND u.status = 'active' AND {not_blocked}
     JOIN profiles pr ON pr.user_id = c.user_id",
         main_photo = main_photo_sql("c.user_id"),
+        not_blocked = not_blocked_sql("c.user_id"),
     )
 }
 
@@ -391,7 +396,7 @@ pub async fn comments(
     Path(post_id): Path<Uuid>,
     Query(query): Query<CommentQuery>,
 ) -> AppResult<ApiResponse<CommentPage>> {
-    ensure_post_exists(&state, post_id).await?;
+    ensure_post_exists(&state, user.user_id, post_id).await?;
     let limit = query.limit.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE);
     let (after_at, after_id) = match query.cursor.as_deref() {
         Some(cursor) => {
@@ -452,7 +457,7 @@ pub async fn add_comment(
             "A comment can be at most {MAX_COMMENT_LEN} characters"
         )));
     }
-    ensure_post_exists(&state, post_id).await?;
+    ensure_post_exists(&state, user.user_id, post_id).await?;
 
     let comment_id = Uuid::new_v4();
     sqlx::query("INSERT INTO post_comments (id, post_id, user_id, body) VALUES ($1, $2, $3, $4)")
@@ -564,11 +569,13 @@ async fn with_photos(state: &AppState, viewer: Uuid, rows: Vec<PostRow>) -> AppR
     Ok(posts)
 }
 
-async fn ensure_post_exists(state: &AppState, post_id: Uuid) -> AppResult<()> {
-    let exists: bool = sqlx::query_scalar(
+async fn ensure_post_exists(state: &AppState, viewer: Uuid, post_id: Uuid) -> AppResult<()> {
+    let exists: bool = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM posts p JOIN users u ON u.id = p.user_id
-                        WHERE p.id = $1 AND u.status = 'active')",
-    )
+                        WHERE p.id = $2 AND u.status = 'active' AND {})",
+        not_blocked_sql("p.user_id")
+    )))
+    .bind(viewer)
     .bind(post_id)
     .fetch_one(&state.db)
     .await?;
