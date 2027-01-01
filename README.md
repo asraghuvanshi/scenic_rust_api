@@ -245,6 +245,11 @@ GET    /api/posts?q=&cursor=&limit=20&author_id=   -> everyone's posts, newest f
                                         q searches post text and author name, city, profession
 POST   /api/posts                       multipart: body (text, optional) + up to 4 photos
 GET    /api/posts/{id}
+PATCH  /api/posts/{id}                  edit (author only), multipart; whatever is not sent stays as it is
+                                        body: new text, empty removes it
+                                        photos: new photos, added after the existing ones
+                                        photo_order: to remove, replace or reorder. The final list:
+                                        ids to keep and `new` per upload, e.g. <id1>,new,<id3>
 DELETE /api/posts/{id}                  (author only)
 PUT    /api/posts/{id}/like             DELETE /api/posts/{id}/like
 GET    /api/posts/{id}/comments?cursor= POST /api/posts/{id}/comments { body }

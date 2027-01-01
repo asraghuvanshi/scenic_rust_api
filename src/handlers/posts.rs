@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use axum::extract::{Multipart, Path, Query, State};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -40,6 +40,8 @@ pub struct Author {
 
 #[derive(Debug, Serialize)]
 pub struct Photo {
+    /// For `photo_order` when editing the post.
+    pub id: Uuid,
     /// A full URL, or a path such as `/uploads/posts/<id>.jpg` to append to
     /// the API base URL.
     pub url: String,
@@ -58,6 +60,8 @@ pub struct Post {
     pub liked_by_me: bool,
     pub is_mine: bool,
     pub created_at: DateTime<Utc>,
+    /// `null` unless the author changed it.
+    pub edited_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -73,6 +77,7 @@ struct PostRow {
     user_id: Uuid,
     body: Option<String>,
     created_at: DateTime<Utc>,
+    edited_at: Option<DateTime<Utc>>,
     full_name: String,
     age: i32,
     city: Option<String>,
@@ -88,7 +93,7 @@ struct PostRow {
 fn post_select() -> String {
     format!(
         "
-    SELECT p.id, p.user_id, p.body, p.created_at,
+    SELECT p.id, p.user_id, p.body, p.created_at, p.edited_at,
            pr.full_name, EXTRACT(YEAR FROM AGE(pr.date_of_birth))::INT AS age, pr.city,
            COALESCE(pf.name, pr.profession_other) AS profession,
            {main_photo} AS photo_key,
@@ -177,16 +182,17 @@ pub async fn get_post(
 
 // MARK: - Creating and deleting
 
-/// POST /api/posts, multipart/form-data: an optional `body` text part and
-/// up to 4 `photos` file parts (JPEG, PNG or WebP, 8 MB each).
-pub async fn create_post(
-    State(state): State<AppState>,
-    user: ActiveUser,
-    mut multipart: Multipart,
-) -> AppResult<ApiResponse<Post>> {
-    let mut body: Option<String> = None;
-    let mut photos: Vec<Vec<u8>> = Vec::new();
+/// What `POST` and `PATCH` read from multipart/form-data.
+#[derive(Default)]
+struct PostForm {
+    /// Outer `None`: not sent. Inner `None`: sent empty.
+    body: Option<Option<String>>,
+    photos: Vec<Vec<u8>>,
+    photo_order: Option<String>,
+}
 
+async fn read_form(mut multipart: Multipart) -> AppResult<PostForm> {
+    let mut form = PostForm::default();
     while let Some(field) = multipart.next_field().await.map_err(bad_upload)? {
         match field.name() {
             Some("body") => {
@@ -197,23 +203,25 @@ pub async fn create_post(
                         "A post can be at most {MAX_POST_LEN} characters"
                     )));
                 }
-                body = (!text.is_empty()).then(|| text.to_string());
+                form.body = Some((!text.is_empty()).then(|| text.to_string()));
             }
             Some("photos") => {
-                if photos.len() == MAX_PHOTOS {
-                    return Err(AppError::validation(format!("Add at most {MAX_PHOTOS} photos")));
+                if form.photos.len() == MAX_PHOTOS {
+                    return Err(too_many_photos());
                 }
-                photos.push(read_photo(field).await?);
+                form.photos.push(read_photo(field).await?);
+            }
+            Some("photo_order") => {
+                form.photo_order = Some(field.text().await.map_err(bad_upload)?);
             }
             _ => {}
         }
     }
+    Ok(form)
+}
 
-    if body.is_none() && photos.is_empty() {
-        return Err(AppError::validation("Write something or add a photo"));
-    }
-
-    // Files first, so a failed write leaves no half-made post behind.
+/// Resizes and stores every photo; if one fails, none are kept.
+async fn save_photos(state: &AppState, photos: Vec<Vec<u8>>) -> AppResult<Vec<SavedPhoto>> {
     let mut saved_photos: Vec<SavedPhoto> = Vec::with_capacity(photos.len());
     for bytes in photos {
         let saved = match images::process(bytes, &state.image_permits).await {
@@ -223,11 +231,29 @@ pub async fn create_post(
         match saved {
             Ok(photo) => saved_photos.push(photo),
             Err(err) => {
-                remove_files(&state, &saved_photos).await;
+                remove_files(state, &saved_photos).await;
                 return Err(err);
             }
         }
     }
+    Ok(saved_photos)
+}
+
+/// POST /api/posts, multipart/form-data: an optional `body` text part and
+/// up to 4 `photos` file parts (JPEG, PNG or WebP, 8 MB each).
+pub async fn create_post(
+    State(state): State<AppState>,
+    user: ActiveUser,
+    multipart: Multipart,
+) -> AppResult<ApiResponse<Post>> {
+    let form = read_form(multipart).await?;
+    let body = form.body.flatten();
+    if body.is_none() && form.photos.is_empty() {
+        return Err(empty_post());
+    }
+
+    // Files first, so a failed write leaves no half-made post behind.
+    let saved_photos = save_photos(&state, form.photos).await?;
 
     let post_id = Uuid::new_v4();
     let saved: AppResult<()> = async {
@@ -239,17 +265,12 @@ pub async fn create_post(
             .execute(&mut *tx)
             .await?;
         for (position, photo) in saved_photos.iter().enumerate() {
-            sqlx::query(
-                "INSERT INTO post_photos (id, post_id, storage_key, thumb_key, position)
-                 VALUES ($1, $2, $3, $4, $5)",
-            )
-            .bind(Uuid::new_v4())
-            .bind(post_id)
-            .bind(&photo.key)
-            .bind(&photo.thumb_key)
-            .bind(position as i16)
-            .execute(&mut *tx)
-            .await?;
+            let photo = StoredPhoto {
+                id: Uuid::new_v4(),
+                storage_key: photo.key.clone(),
+                thumb_key: Some(photo.thumb_key.clone()),
+            };
+            insert_photo(&mut tx, post_id, &photo, position).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -265,6 +286,211 @@ pub async fn create_post(
     Ok(ApiResponse::created("Posted", post))
 }
 
+/// PATCH /api/posts/{post_id}, multipart/form-data: only the author can.
+/// Whatever is not sent stays as it is.
+/// - `body`: the new text; empty removes it.
+/// - `photos`: new photos, added after the existing ones.
+/// - `photo_order`: to remove, replace or reorder photos. The final list,
+///   comma separated: ids of photos to keep, and `new` for each uploaded one
+///   in turn. Photos left out are deleted; empty removes them all.
+pub async fn edit_post(
+    State(state): State<AppState>,
+    user: ActiveUser,
+    Path(post_id): Path<Uuid>,
+    multipart: Multipart,
+) -> AppResult<ApiResponse<Post>> {
+    let mut form = read_form(multipart).await?;
+
+    // Checked before the slow photo work, and again once the post is locked.
+    let mut conn = state.db.acquire().await?;
+    plan_edit(&mut conn, user.user_id, post_id, &form, form.photos.len()).await?;
+    drop(conn);
+
+    let uploads = std::mem::take(&mut form.photos);
+    let saved_photos = save_photos(&state, uploads).await?;
+    let removed = match apply_edit(&state, user.user_id, post_id, &form, &saved_photos).await {
+        Ok(removed) => removed,
+        Err(err) => {
+            remove_files(&state, &saved_photos).await;
+            return Err(err);
+        }
+    };
+    remove_files(&state, &removed).await;
+
+    let post = load_post(&state, user.user_id, post_id).await?;
+    Ok(ApiResponse::ok("Post updated", post))
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+struct StoredPhoto {
+    id: Uuid,
+    storage_key: String,
+    thumb_key: Option<String>,
+}
+
+impl StoredPhoto {
+    fn files(self) -> SavedPhoto {
+        SavedPhoto {
+            thumb_key: self.thumb_key.unwrap_or_else(|| self.storage_key.clone()),
+            key: self.storage_key,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slot {
+    Keep(Uuid),
+    /// Index into the uploaded photos.
+    New(usize),
+}
+
+struct EditPlan {
+    old_body: Option<String>,
+    body: Option<String>,
+    old_photos: Vec<StoredPhoto>,
+    slots: Vec<Slot>,
+}
+
+/// Locks the post when `conn` is in a transaction.
+async fn plan_edit(
+    conn: &mut PgConnection,
+    me: Uuid,
+    post_id: Uuid,
+    form: &PostForm,
+    uploads: usize,
+) -> AppResult<EditPlan> {
+    let old_body: Option<Option<String>> =
+        sqlx::query_scalar("SELECT body FROM posts WHERE id = $1 AND user_id = $2 FOR UPDATE")
+            .bind(post_id)
+            .bind(me)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let old_body = old_body.ok_or_else(post_not_found)?;
+    let old_photos: Vec<StoredPhoto> = sqlx::query_as(
+        "SELECT id, storage_key, thumb_key FROM post_photos WHERE post_id = $1 ORDER BY position",
+    )
+    .bind(post_id)
+    .fetch_all(conn)
+    .await?;
+
+    let ids: Vec<Uuid> = old_photos.iter().map(|photo| photo.id).collect();
+    let slots = arrange_photos(&ids, form.photo_order.as_deref(), uploads)?;
+    let body = form.body.clone().unwrap_or_else(|| old_body.clone());
+    if body.is_none() && slots.is_empty() {
+        return Err(empty_post());
+    }
+    Ok(EditPlan { old_body, body, old_photos, slots })
+}
+
+/// The post's photos after the edit, in order.
+fn arrange_photos(current: &[Uuid], order: Option<&str>, uploads: usize) -> AppResult<Vec<Slot>> {
+    let mut slots = Vec::new();
+    let mut used = 0;
+    match order {
+        None => {
+            slots.extend(current.iter().copied().map(Slot::Keep));
+            slots.extend((0..uploads).map(Slot::New));
+            used = uploads;
+        }
+        Some(order) => {
+            for entry in order.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+                let slot = if entry.eq_ignore_ascii_case("new") {
+                    used += 1;
+                    Slot::New(used - 1)
+                } else {
+                    let id = Uuid::parse_str(entry).ok().filter(|id| current.contains(id));
+                    Slot::Keep(id.ok_or_else(|| {
+                        AppError::validation("photo_order has a photo that is not in this post")
+                    })?)
+                };
+                if slots.contains(&slot) {
+                    return Err(AppError::validation("photo_order lists a photo twice"));
+                }
+                slots.push(slot);
+            }
+        }
+    }
+    if used != uploads {
+        return Err(AppError::validation("photo_order needs one `new` for each uploaded photo"));
+    }
+    if slots.len() > MAX_PHOTOS {
+        return Err(too_many_photos());
+    }
+    Ok(slots)
+}
+
+/// Returns the photos no longer used, whose files can go.
+async fn apply_edit(
+    state: &AppState,
+    me: Uuid,
+    post_id: Uuid,
+    form: &PostForm,
+    uploads: &[SavedPhoto],
+) -> AppResult<Vec<SavedPhoto>> {
+    let mut tx = state.db.begin().await?;
+    let plan = plan_edit(&mut tx, me, post_id, form, uploads.len()).await?;
+
+    let photos: Vec<StoredPhoto> = plan
+        .slots
+        .iter()
+        .filter_map(|slot| match *slot {
+            Slot::Keep(id) => plan.old_photos.iter().find(|photo| photo.id == id).cloned(),
+            Slot::New(index) => uploads.get(index).map(|photo| StoredPhoto {
+                id: Uuid::new_v4(),
+                storage_key: photo.key.clone(),
+                thumb_key: Some(photo.thumb_key.clone()),
+            }),
+        })
+        .collect();
+    let photos_changed = photos != plan.old_photos;
+    if !photos_changed && plan.body == plan.old_body {
+        return Ok(Vec::new());
+    }
+
+    sqlx::query("UPDATE posts SET body = $2, edited_at = NOW() WHERE id = $1")
+        .bind(post_id)
+        .bind(&plan.body)
+        .execute(&mut *tx)
+        .await?;
+    if photos_changed {
+        sqlx::query("DELETE FROM post_photos WHERE post_id = $1")
+            .bind(post_id)
+            .execute(&mut *tx)
+            .await?;
+        for (position, photo) in photos.iter().enumerate() {
+            insert_photo(&mut tx, post_id, photo, position).await?;
+        }
+    }
+    tx.commit().await?;
+
+    Ok(plan
+        .old_photos
+        .into_iter()
+        .filter(|old| !photos.iter().any(|photo| photo.id == old.id))
+        .map(StoredPhoto::files)
+        .collect())
+}
+
+async fn insert_photo(
+    conn: &mut PgConnection,
+    post_id: Uuid,
+    photo: &StoredPhoto,
+    position: usize,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO post_photos (id, post_id, storage_key, thumb_key, position)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(photo.id)
+    .bind(post_id)
+    .bind(&photo.storage_key)
+    .bind(&photo.thumb_key)
+    .bind(position as i16)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// DELETE /api/posts/{post_id}: only the author can.
 pub async fn delete_post(
     State(state): State<AppState>,
@@ -272,8 +498,8 @@ pub async fn delete_post(
     Path(post_id): Path<Uuid>,
 ) -> AppResult<ApiResponse<()>> {
     let mut tx = state.db.begin().await?;
-    let photos: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT storage_key, thumb_key FROM post_photos WHERE post_id = $1")
+    let photos: Vec<StoredPhoto> =
+        sqlx::query_as("SELECT id, storage_key, thumb_key FROM post_photos WHERE post_id = $1")
             .bind(post_id)
             .fetch_all(&mut *tx)
             .await?;
@@ -287,10 +513,7 @@ pub async fn delete_post(
     }
     tx.commit().await?;
 
-    let photos: Vec<SavedPhoto> = photos
-        .into_iter()
-        .map(|(key, thumb)| SavedPhoto { thumb_key: thumb.unwrap_or_else(|| key.clone()), key })
-        .collect();
+    let photos: Vec<SavedPhoto> = photos.into_iter().map(StoredPhoto::files).collect();
     remove_files(&state, &photos).await;
     Ok(ApiResponse::ok("Post deleted", ()))
 }
@@ -529,8 +752,8 @@ async fn load_post(state: &AppState, viewer: Uuid, post_id: Uuid) -> AppResult<P
 
 async fn with_photos(state: &AppState, viewer: Uuid, rows: Vec<PostRow>) -> AppResult<Vec<Post>> {
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-    let photo_rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "SELECT post_id, storage_key, thumb_key FROM post_photos
+    let photo_rows: Vec<(Uuid, Uuid, String, Option<String>)> = sqlx::query_as(
+        "SELECT post_id, id, storage_key, thumb_key FROM post_photos
          WHERE post_id = ANY($1) ORDER BY post_id, position",
     )
     .bind(&ids)
@@ -538,8 +761,9 @@ async fn with_photos(state: &AppState, viewer: Uuid, rows: Vec<PostRow>) -> AppR
     .await?;
 
     let mut photos: HashMap<Uuid, Vec<Photo>> = HashMap::new();
-    for (post_id, key, thumb_key) in photo_rows {
+    for (post_id, id, key, thumb_key) in photo_rows {
         photos.entry(post_id).or_default().push(Photo {
+            id,
             url: state.storage.url(&key).await?,
             thumb_url: state.storage.url(thumb_key.as_deref().unwrap_or(&key)).await?,
         });
@@ -564,6 +788,7 @@ async fn with_photos(state: &AppState, viewer: Uuid, rows: Vec<PostRow>) -> AppR
             comment_count: row.comment_count,
             liked_by_me: row.liked_by_me,
             created_at: row.created_at,
+            edited_at: row.edited_at,
         });
     }
     Ok(posts)
@@ -586,6 +811,14 @@ async fn remove_files(state: &AppState, photos: &[SavedPhoto]) {
     for photo in photos {
         state.storage.delete_photo(photo).await;
     }
+}
+
+fn empty_post() -> AppError {
+    AppError::validation("Write something or add a photo")
+}
+
+fn too_many_photos() -> AppError {
+    AppError::validation(format!("Add at most {MAX_PHOTOS} photos"))
 }
 
 fn post_not_found() -> AppError {
@@ -622,6 +855,25 @@ mod tests {
         assert_eq!(search_pattern(Some("50%_off")), Some("%50\\%\\_off%".to_string()));
         assert_eq!(search_pattern(Some("   ")), None);
         assert_eq!(search_pattern(None), None);
+    }
+
+    #[test]
+    fn arranges_photos_when_editing() {
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let current = [a, b, c];
+        let arrange = |order: Option<String>, uploads| arrange_photos(&current, order.as_deref(), uploads);
+        use Slot::{Keep, New};
+
+        assert_eq!(arrange(None, 1).unwrap(), [Keep(a), Keep(b), Keep(c), New(0)]);
+        assert_eq!(arrange(Some(format!("{c}, new,{a}")), 1).unwrap(), [Keep(c), New(0), Keep(a)]);
+        assert_eq!(arrange(Some("new,new".to_string()), 2).unwrap(), [New(0), New(1)]);
+        assert_eq!(arrange(Some(String::new()), 0).unwrap(), []);
+
+        assert!(arrange(None, 2).is_err(), "five photos");
+        assert!(arrange(Some(format!("{a},{a}")), 0).is_err(), "listed twice");
+        assert!(arrange(Some(Uuid::new_v4().to_string()), 0).is_err(), "another post's photo");
+        assert!(arrange(Some(a.to_string()), 1).is_err(), "upload without a place");
+        assert!(arrange(Some("new".to_string()), 0).is_err(), "place without an upload");
     }
 
     #[test]

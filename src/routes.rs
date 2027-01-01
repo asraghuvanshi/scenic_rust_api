@@ -71,7 +71,13 @@ pub fn create_router(state: AppState) -> Router {
                 .post(posts::create_post)
                 .layer(DefaultBodyLimit::max(posts::MAX_UPLOAD_BYTES)),
         )
-        .route("/posts/{post_id}", get(posts::get_post).delete(posts::delete_post))
+        .route(
+            "/posts/{post_id}",
+            get(posts::get_post)
+                .patch(posts::edit_post)
+                .delete(posts::delete_post)
+                .layer(DefaultBodyLimit::max(posts::MAX_UPLOAD_BYTES)),
+        )
         .route("/posts/{post_id}/like", put(posts::like).delete(posts::unlike))
         .route("/posts/{post_id}/comments", get(posts::comments).post(posts::add_comment))
         .route("/posts/{post_id}/comments/{comment_id}", delete(posts::delete_comment));
@@ -103,8 +109,12 @@ async fn method_not_allowed() -> AppError {
 }
 
 async fn timeout(request: Request, next: Next) -> Response {
-    let is_upload = request.method() == axum::http::Method::POST
-        && matches!(request.uri().path(), "/api/posts" | "/api/profiles/me/photos");
+    let path = request.uri().path();
+    let is_upload = match request.method().as_str() {
+        "POST" => matches!(path, "/api/posts" | "/api/profiles/me/photos"),
+        "PATCH" => path.starts_with("/api/posts/"),
+        _ => false,
+    };
     let limit = if is_upload { UPLOAD_TIMEOUT } else { REQUEST_TIMEOUT };
     match tokio::time::timeout(limit, next.run(request)).await {
         Ok(response) => response,
