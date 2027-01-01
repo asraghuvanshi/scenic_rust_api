@@ -13,7 +13,7 @@ use tower_http::{
 };
 
 use crate::error::{AppError, ErrorCode};
-use crate::handlers::{auth, email_verification, health, interests, meta, onboarding, password, posts, profile_photos, profiles, safety};
+use crate::handlers::{account, auth, email_verification, health, interests, meta, onboarding, password, posts, profile_photos, profiles, safety};
 use crate::services::storage::PUBLIC_PREFIX;
 use crate::state::AppState;
 
@@ -35,6 +35,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/auth/password/resend-otp", post(password::forgot))
         .route("/auth/password/verify-otp", post(password::verify_otp))
         .route("/auth/password/reset", post(password::reset))
+        // Settings
+        .route("/account/password", post(account::change_password))
+        .route("/account/delete", post(account::delete_account))
+        .route("/support", post(account::contact_support))
         .route("/signup/profile", put(onboarding::save_profile))
         .route("/meta/professions", get(meta::professions))
         .route("/meta/options", get(meta::options))

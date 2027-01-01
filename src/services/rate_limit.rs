@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 
@@ -26,6 +27,7 @@ const LOGIN_PER_IP: u32 = 100;
 const SIGNUP_PER_IP: u32 = 30;
 const RESET_PER_IP: u32 = 30;
 const RESET_PER_EMAIL: u32 = 5;
+const SUPPORT_PER_USER: u32 = 5;
 
 /// Hashed, so a long email cannot use up memory.
 type Key = [u8; 32];
@@ -83,6 +85,11 @@ impl RateLimiter {
 
     pub fn signup(&self, ip: IpAddr) -> AppResult<()> {
         self.hit(key(&["signup", &network(ip)]), SIGNUP_PER_IP, HOUR, "Too many signups")
+    }
+
+    pub fn support(&self, user_id: Uuid) -> AppResult<()> {
+        let key = key(&["support", &user_id.to_string()]);
+        self.hit(key, SUPPORT_PER_USER, HOUR, "You already sent us several messages")
     }
 
     /// Applied before looking the account up, so that the answer is the same

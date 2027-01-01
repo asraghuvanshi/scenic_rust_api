@@ -202,6 +202,11 @@ POST   /api/auth/password/resend-otp    { email }  -> same as forgot (60 s apart
 POST   /api/auth/password/verify-otp    { email, otp } -> { reset_token } valid 15 min, single use
 POST   /api/auth/password/reset         { reset_token, new_password } -> logs out every device
 
+# Settings (need the token)
+POST   /api/account/password            { current_password, new_password } -> new tokens; other devices are logged out
+POST   /api/account/delete              { password } -> deletes the account, its data and its photos for good
+POST   /api/support                     { topic, message }; topic: account | profile | interests | safety | bug | other
+
 # Lists for the profile form (no token needed)
 GET    /api/meta/professions?q=doc      -> { categories: [{ category, professions: [{ id, name }] }], allow_custom }
 GET    /api/meta/options                -> every fixed dropdown as [{ value, label }]
@@ -335,6 +340,7 @@ Over the limit, the API answers `RATE_LIMITED` with `data.retry_after_seconds`.
 |---|---|
 | Wrong passwords | 5 per account from one address, 50 per account in all, 100 per address, each in 15 minutes. A correct login does not count |
 | Signup | 30 an hour per address |
+| Messages to support | 5 an hour per member |
 | Forgot password | 1 a minute and 5 an hour per email, 30 an hour per address |
 
 Counts are in memory: they reset on restart and are per server. Behind a proxy
